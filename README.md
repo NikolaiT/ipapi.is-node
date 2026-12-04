@@ -67,6 +67,28 @@ export async function middleware(request: NextRequest) {
 export const config = { matcher: ['/signup', '/api/signup'] };
 ```
 
+## CLI
+
+Works without installing via `npx`, or globally with `npm install -g ipapi.is`:
+
+```sh
+# Single IP or AS number (JSON or LLM-compact TOON)
+npx ipapi.is 8.8.8.8
+npx ipapi.is 8.8.8.8 --toon
+
+# Pipe any access/SSH/firewall log to extract, dedupe, skip private IPs, and triage
+cat /var/log/auth.log | IPAPI_KEY=ro_... npx ipapi.is triage
+cat /var/log/auth.log | IPAPI_KEY=ro_... npx ipapi.is triage --toon
+
+# Resolve a domain's A/AAAA records and enrich each IP
+npx ipapi.is domain example.com
+
+# Check in scripts (exits 2 when blocked)
+npx ipapi.is 85.203.46.163 --check --block vpn,proxy,tor
+```
+
+Point at a self-hosted Business `ipapid` instance with `IPAPI_BASE_URL=http://127.0.0.1:3899` (or `--base-url`). For AI agents and apps, prefer a scoped lookup-only key (`ro_*`) from [ipapi.is/app/home](https://ipapi.is/app/home).
+
 ## Look up an address
 
 ```js
@@ -99,7 +121,8 @@ Both `createClient(options)` and `guard(options)` take:
 
 | Option | Default | |
 |---|---|---|
-| `key` | `process.env.IPAPI_KEY` | Your API key. Keep it in the environment, not in code. |
+| `key` | `process.env.IPAPI_KEY` | Your API key (main or `ro_*` lookup-only). Sent in `Authorization: Bearer` and POST JSON body, never in URLs. |
+| `baseUrl` | `process.env.IPAPI_BASE_URL` or `https://api.ipapi.is/` | Point at a local `ipapid` server when self-hosting. |
 | `timeoutMs` | `2000` | Per lookup. |
 | `cacheTtlMs` | 6 hours | Each address is looked up once per TTL. |
 | `cacheSize` | `10000` | Addresses kept in memory. |

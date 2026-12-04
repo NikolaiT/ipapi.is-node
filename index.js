@@ -4,7 +4,11 @@
 // Connect route against VPN, proxy, Tor and datacenter traffic.
 // API docs: https://ipapi.is/developers.html
 
-const API = 'https://api.ipapi.is/';
+let nodeIsIP = null;
+try { ({ isIP: nodeIsIP } = require('node:net')); } catch (_) { /* edge runtime */ }
+const isValidIP = (s) => (nodeIsIP ? nodeIsIP(s) !== 0 : /^\d{1,3}(?:\.\d{1,3}){3}$/.test(s) || (s.includes(':') && /^[0-9a-fA-F:]+$/.test(s)));
+
+const DEFAULT_API = 'https://api.ipapi.is/';
 const BULK_LIMIT = 100;
 const FLAGS = {
   vpn: 'is_vpn',
@@ -24,6 +28,8 @@ const PRIVATE = [
   /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, /^::1?$/, /^f[cd][0-9a-f]{0,2}:/i, /^fe[89ab][0-9a-f]?:/i,
 ];
 
+const TOKEN_RE = /\[([0-9a-fA-F:.]+)\]|([0-9a-fA-F:.]{3,45})/g;
+
 /** The address as the API wants it: trimmed, IPv4-mapped IPv6 unwrapped. */
 function normalize(ip) {
   const s = String(ip || '').trim();
@@ -32,9 +38,88 @@ function normalize(ip) {
 
 const isPrivate = (ip) => PRIVATE.some((re) => re.test(ip));
 
+/** Extract unique IPv4/IPv6 addresses from arbitrary log text, split into public and skipped private. */
+function extractIps(text) {
+  const seen = new Set();
+  const publicIps = [];
+  const privateIps = [];
+  const add = (raw) => {
+    const ip = normalize(raw);
+    if (!ip || seen.has(ip)) return;
+    seen.add(ip);
+    if (isPrivate(ip)) privateIps.push(ip);
+    else publicIps.push(ip);
+  };
+  for (const m of String(text || '').matchAll(TOKEN_RE)) {
+    let tok = (m[1] || m[2] || '').replace(/^\.+|\.+$/g, '');
+    if (!tok) continue;
+    // Strip :port from IPv4:port tokens (e.g. 1.2.3.4:443).
+    const v4Port = tok.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+    if (v4Port) tok = v4Port[1];
+    if (isValidIP(tok)) add(tok);
+  }
+  return { publicIps, privateIps };
+}
+
+/** Group lookup results into an agent-friendly security triage summary. */
+function summarizeTriage(results) {
+  const groups = {
+    tor: [],
+    vpn: {},
+    proxy: [],
+    abuser: [],
+    crawler: [],
+    egress_service: [],
+    datacenter: [],
+    mobile_or_satellite: [],
+    residential_or_other: [],
+  };
+  for (const [ip, r] of Object.entries(results || {})) {
+    if (!r || typeof r !== 'object' || r.error) continue;
+    const tag = {
+      ip,
+      hostname: r.hostname || null,
+      country: r.location?.country_code || r.country || null,
+      org: typeof r.company === 'object' ? r.company?.name : (r.company || null),
+      asn: typeof r.asn === 'object' ? (r.asn?.asn ? `AS${r.asn.asn}` : null) : (r.asn || null),
+    };
+    let flagged = false;
+    if (r.is_tor) { groups.tor.push(tag); flagged = true; }
+    if (r.is_vpn) {
+      const svc = r.vpn?.service || 'Unknown VPN';
+      (groups.vpn[svc] ||= []).push(tag);
+      flagged = true;
+    }
+    if (r.is_proxy) { groups.proxy.push(tag); flagged = true; }
+    if (r.is_abuser) {
+      groups.abuser.push({ ...tag, sources: r.abuser ? `${r.abuser.source_count}/${r.abuser.total_sources}` : null });
+      flagged = true;
+    }
+    if (r.is_crawler) {
+      groups.crawler.push({ ...tag, bot: typeof r.is_crawler === 'string' ? r.is_crawler : 'known_bot' });
+      flagged = true;
+    }
+    if (r.egress_service) {
+      groups.egress_service.push({ ...tag, type: r.egress_service.type, provider: r.egress_service.provider });
+      flagged = true;
+    }
+    if (r.is_datacenter) {
+      groups.datacenter.push({ ...tag, datacenter: r.datacenter?.datacenter || null });
+      flagged = true;
+    }
+    if (r.is_mobile || r.is_satellite) {
+      groups.mobile_or_satellite.push({ ...tag, mobile: !!r.is_mobile, satellite: !!r.is_satellite });
+      flagged = true;
+    }
+    if (!flagged) groups.residential_or_other.push(tag);
+  }
+  return groups;
+}
+
 function createClient(options = {}) {
   const env = typeof process !== 'undefined' && process.env ? process.env : {};
   const key = options.key !== undefined ? options.key : env.IPAPI_KEY;
+  const baseUrl = String(options.baseUrl || env.IPAPI_BASE_URL || DEFAULT_API).replace(/\/?$/, '/');
   const fetchImpl = options.fetch || globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? 2000;
   const ttlMs = options.cacheTtlMs ?? 6 * 3600 * 1000;
@@ -44,12 +129,14 @@ function createClient(options = {}) {
 
   if (typeof fetchImpl !== 'function') throw new Error('ipapi.is: no fetch available (Node.js 18+ or pass options.fetch)');
 
+  const authHeaders = () => (key ? { authorization: `Bearer ${key}` } : {});
+
   async function post(body) {
-    const res = await fetchImpl(API, {
+    const res = await fetchImpl(baseUrl, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      // The key goes in the body: a URL ends up in logs. `v: 1` asks for the
-      // response format read here, whichever one the key's account answers in.
+      headers: { 'content-type': 'application/json', ...authHeaders() },
+      // Send key via Authorization: Bearer and in the JSON body (never in the URL).
+      // `v: 1` pins the response format read here.
       body: JSON.stringify(key ? { ...body, key, v: 1 } : body),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -61,6 +148,29 @@ function createClient(options = {}) {
       throw err;
     }
     return data;
+  }
+
+  /** Fetch one IP/ASN or bulk list in a text format such as `toon`, `csv`, or `text`. */
+  async function lookupRaw(queryOrIps, { format = 'toon' } = {}) {
+    const payload = Array.isArray(queryOrIps)
+      ? { ips: queryOrIps.map(normalize), format }
+      : { ...(queryOrIps ? { q: normalize(queryOrIps) } : {}), format };
+    const res = await fetchImpl(baseUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...authHeaders() },
+      body: JSON.stringify(key ? { ...payload, key, v: 1 } : payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      let data = null;
+      try { data = JSON.parse(text); } catch (_) { /* non-JSON error */ }
+      const err = new Error(`ipapi.is: ${(data && data.error) || text || `HTTP ${res.status}`}`);
+      err.status = res.status;
+      err.code = data && data.error_code;
+      throw err;
+    }
+    return text;
   }
 
   const cached = (ip) => {
@@ -121,7 +231,7 @@ function createClient(options = {}) {
         + 'only, so nothing is flagged. A free key: https://ipapi.is/app/signup?ref=npm');
     }
     const data = await lookup(address);
-    const reasons = block.filter((flag) => FLAGS[flag] && data[FLAGS[flag]] === true);
+    const reasons = block.filter((flag) => FLAGS[flag] && Boolean(data[FLAGS[flag]]));
     return {
       ip: address,
       blocked: reasons.length > 0,
@@ -132,7 +242,7 @@ function createClient(options = {}) {
     };
   }
 
-  return { lookup, lookupMany, check };
+  return { lookup, lookupMany, lookupRaw, check };
 }
 
 /**
@@ -176,6 +286,12 @@ module.exports = {
   createClient,
   guard,
   lookup: (ip) => shared().lookup(ip),
+  lookupMany: (ips) => shared().lookupMany(ips),
+  lookupRaw: (q, options) => shared().lookupRaw(q, options),
   check: (ip, options) => shared().check(ip, options),
+  normalize,
+  isPrivate,
+  extractIps,
+  summarizeTriage,
   FLAGS: Object.keys(FLAGS),
 };

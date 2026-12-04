@@ -4,7 +4,11 @@
   "description": "IP address lookups and an Express middleware that flags or blocks VPN, proxy, Tor and datacenter traffic, from ipapi.is",
   "main": "index.js",
   "types": "index.d.ts",
-  "files": ["index.js", "index.d.ts", "README.md", "LICENSE"],
+  "bin": {
+    "ipapi": "./bin/ipapi.js",
+    "ipapi.is": "./bin/ipapi.js"
+  },
+  "files": ["index.js", "index.d.ts", "bin/ipapi.js", "README.md", "LICENSE"],
   "scripts": {
     "test": "node --test"
   },

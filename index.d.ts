@@ -10,9 +10,12 @@ export interface IpapiResponse {
   is_tor?: boolean;
   is_datacenter?: boolean;
   is_abuser?: boolean;
-  is_crawler?: boolean;
+  is_crawler?: boolean | string;
   is_mobile?: boolean;
   is_satellite?: boolean;
+  is_anycast?: boolean;
+  hostname?: string | null;
+  egress_service?: { type?: string; provider?: string; [k: string]: unknown };
   vpn?: { service?: string; url?: string; type?: string; last_seen_str?: string; [k: string]: unknown };
   datacenter?: { datacenter?: string; domain?: string; network?: string };
   company?: { name?: string; domain?: string; type?: string; [k: string]: unknown } | string;
@@ -37,8 +40,10 @@ export interface Verdict {
 }
 
 export interface ClientOptions {
-  /** Defaults to process.env.IPAPI_KEY. Without a key nothing is flagged. */
+  /** Defaults to process.env.IPAPI_KEY. Accepts main or ro_* lookup-only keys. Without a key nothing is flagged. */
   key?: string;
+  /** Defaults to process.env.IPAPI_BASE_URL or https://api.ipapi.is/ (point at http://127.0.0.1:3899 when self-hosting). */
+  baseUrl?: string;
   timeoutMs?: number;
   cacheTtlMs?: number;
   cacheSize?: number;
@@ -48,6 +53,7 @@ export interface ClientOptions {
 export interface Client {
   lookup(ip: string): Promise<IpapiResponse>;
   lookupMany(ips: string[]): Promise<Record<string, IpapiResponse>>;
+  lookupRaw(queryOrIps: string | string[], options?: { format?: 'toon' | 'csv' | 'text' | 'json' }): Promise<string>;
   check(ip: string, options?: { block?: Flag[] }): Promise<Verdict>;
 }
 
@@ -67,5 +73,11 @@ export interface GuardOptions extends ClientOptions {
 export function createClient(options?: ClientOptions): Client;
 export function guard(options?: GuardOptions): (req: any, res: any, next: (err?: unknown) => void) => Promise<void>;
 export function lookup(ip: string): Promise<IpapiResponse>;
+export function lookupMany(ips: string[]): Promise<Record<string, IpapiResponse>>;
+export function lookupRaw(queryOrIps: string | string[], options?: { format?: 'toon' | 'csv' | 'text' | 'json' }): Promise<string>;
 export function check(ip: string, options?: { block?: Flag[] }): Promise<Verdict>;
+export function normalize(ip: string): string;
+export function isPrivate(ip: string): boolean;
+export function extractIps(text: string): { publicIps: string[]; privateIps: string[] };
+export function summarizeTriage(results: Record<string, IpapiResponse>): Record<string, unknown>;
 export const FLAGS: Flag[];

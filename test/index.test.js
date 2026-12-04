@@ -2,7 +2,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createClient, guard } = require('..');
+const http = require('node:http');
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+const { createClient, guard, extractIps, summarizeTriage } = require('..');
 
 const VPN = {
   ip: '85.203.46.163', is_vpn: true, is_proxy: false, is_tor: false, is_datacenter: false, is_abuser: true,
@@ -16,7 +19,10 @@ function fakeFetch(answers) {
   const calls = [];
   const fetch = async (url, init) => {
     const body = JSON.parse(init.body);
-    calls.push({ url, body });
+    calls.push({ url, body, headers: init.headers });
+    if (body.format === 'toon') {
+      return { ok: true, status: 200, text: async () => `ip: ${body.q || body.ips.join(',')}\nis_vpn: true` };
+    }
     if (body.ips) {
       return { ok: true, status: 200, json: async () => Object.fromEntries(body.ips.map((ip) => [ip, answers[ip]])) };
     }
@@ -143,4 +149,86 @@ test('guard fails open when the API is unreachable, or passes the error on when 
   assert.deepEqual(errors, ['timeout']);
   const closed = await run(guard({ key: 'k', fetch, failOpen: false }), HOME.ip);
   assert.equal(closed.nextError.message, 'timeout');
+});
+
+test('sends Authorization: Bearer header, supports baseUrl, string is_crawler, and TOON format', async () => {
+  const BOT = { ip: '66.249.70.224', is_crawler: 'GoogleBot', is_vpn: false };
+  const { fetch, calls } = fakeFetch({ [BOT.ip]: BOT });
+  const client = createClient({ key: 'ro_secret', baseUrl: 'http://127.0.0.1:3899', fetch });
+  const verdict = await client.check(BOT.ip, { block: ['crawler'] });
+  assert.equal(calls[0].url, 'http://127.0.0.1:3899/');
+  assert.equal(calls[0].headers.authorization, 'Bearer ro_secret');
+  assert.equal(verdict.blocked, true);
+  assert.deepEqual(verdict.reasons, ['crawler']);
+  const toon = await client.lookupRaw(BOT.ip, { format: 'toon' });
+  assert.match(toon, /^ip: 66\.249\.70\.224/);
+});
+
+test('extractIps skips private/bogon and timestamps while summarizeTriage groups threats', () => {
+  const log = '12:34:56 Failed password from 85.203.46.163 and 192.168.1.5 and 10.0.0.1 and 2001:db8::1 (dup 85.203.46.163)';
+  const { publicIps, privateIps } = extractIps(log);
+  assert.deepEqual(publicIps, ['85.203.46.163', '2001:db8::1']);
+  assert.deepEqual(privateIps, ['192.168.1.5', '10.0.0.1']);
+  const groups = summarizeTriage({
+    [VPN.ip]: VPN,
+    [HOME.ip]: HOME,
+    '170.203.212.1': { ip: '170.203.212.1', is_satellite: true, egress_service: { type: 'satellite', provider: 'Starlink' } },
+  });
+  assert.equal(groups.vpn['Private Internet Access'].length, 1);
+  assert.equal(groups.abuser.length, 1);
+  assert.equal(groups.egress_service[0].provider, 'Starlink');
+  assert.equal(groups.residential_or_other.length, 1);
+});
+
+function runCli(args, input = '') {
+  const bin = path.join(__dirname, '..', 'bin', 'ipapi.js');
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [bin, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => { stdout += c; });
+    child.stderr.on('data', (c) => { stderr += c; });
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+    child.stdin.end(input);
+  });
+}
+
+test('CLI runs single lookup, --toon, --check exit 2, and stdin triage', async () => {
+  const srv = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+      if (body.format === 'toon') {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end(`ip: ${body.q}\nis_vpn: true`);
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (body.ips) {
+        res.end(JSON.stringify(Object.fromEntries(body.ips.map((ip) => [ip, ip === VPN.ip ? VPN : HOME]))));
+      } else {
+        res.end(JSON.stringify(body.q === VPN.ip ? VPN : HOME));
+      }
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const toon = await runCli([VPN.ip, '--toon', '--base-url', baseUrl, '--key', 'ro_test']);
+    assert.equal(toon.status, 0, toon.stderr);
+    assert.match(toon.stdout, /is_vpn: true/);
+
+    const chk = await runCli([VPN.ip, '--check', '--base-url', baseUrl, '--key', 'ro_test']);
+    assert.equal(chk.status, 2);
+    assert.equal(JSON.parse(chk.stdout).vpn, 'Private Internet Access');
+
+    const tri = await runCli(['triage', '--base-url', baseUrl, '--key', 'ro_test'], `drop 10.0.0.2\nlogin ${VPN.ip}\nok ${HOME.ip}\n`);
+    assert.equal(tri.status, 0, tri.stderr);
+    assert.match(tri.stdout, /VPN: Private Internet Access \(1\)/);
+    assert.match(tri.stdout, /Skipped private\/bogon IPs: 1/);
+  } finally {
+    srv.close();
+  }
 });
