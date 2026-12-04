@@ -5,10 +5,16 @@
   "main": "index.js",
   "types": "index.d.ts",
   "bin": {
-    "ipapi": "./bin/ipapi.js",
-    "ipapi.is": "./bin/ipapi.js"
+    "ipapi": "bin/ipapi.js",
+    "ipapi.is": "bin/ipapi.js"
   },
-  "files": ["index.js", "index.d.ts", "bin/ipapi.js", "README.md", "LICENSE"],
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "bin/ipapi.js",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "test": "node --test"
   },
