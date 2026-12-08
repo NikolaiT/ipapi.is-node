@@ -9,7 +9,7 @@ try { ({ isIP: nodeIsIP } = require('node:net')); } catch (_) { /* edge runtime 
 const isValidIP = (s) => (nodeIsIP ? nodeIsIP(s) !== 0 : /^\d{1,3}(?:\.\d{1,3}){3}$/.test(s) || (s.includes(':') && /^[0-9a-fA-F:]+$/.test(s)));
 
 const DEFAULT_API = 'https://api.ipapi.is/';
-const BULK_LIMIT = 100;
+const BULK_LIMIT = 1000;
 const FLAGS = {
   vpn: 'is_vpn',
   proxy: 'is_proxy',
@@ -198,7 +198,7 @@ function createClient(options = {}) {
     return remember(q, pending);
   }
 
-  /** Several addresses at once, 100 per request (needs a key). An object keyed by address. */
+  /** Several addresses at once, 1,000 per request (needs a key). An object keyed by address. */
   async function lookupMany(ips) {
     const wanted = [...new Set(ips.map(normalize))];
     const out = {};

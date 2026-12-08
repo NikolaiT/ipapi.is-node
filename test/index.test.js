@@ -97,15 +97,15 @@ test('private and loopback addresses are never looked up', async () => {
   assert.equal(calls.length, 0);
 });
 
-test('bulk lookups go 100 per request and use the cache', async () => {
+test('bulk lookups go 1,000 per request and use the cache', async () => {
   const answers = {};
-  const ips = Array.from({ length: 150 }, (_, i) => `198.51.${Math.floor(i / 250)}.${i}`);
+  const ips = Array.from({ length: 1050 }, (_, i) => `198.51.${Math.floor(i / 250)}.${(i % 250) + 1}`);
   for (const ip of ips) answers[ip] = { ip };
   const { fetch, calls } = fakeFetch(answers);
   const client = createClient({ key: 'k', fetch });
   const out = await client.lookupMany(ips);
-  assert.equal(Object.keys(out).length, 150);
-  assert.deepEqual(calls.map((c) => c.body.ips.length), [100, 50]);
+  assert.equal(Object.keys(out).length, 1050);
+  assert.deepEqual(calls.map((c) => c.body.ips.length), [1000, 50]);
   await client.lookupMany(ips.slice(0, 10));
   assert.equal(calls.length, 2);
 });

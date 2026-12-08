@@ -103,8 +103,8 @@ async function main() {
     }
     if (opts.format === 'toon' || opts.format === 'csv' || opts.format === 'text') {
       const chunks = [];
-      for (let i = 0; i < publicIps.length; i += 100) {
-        chunks.push(await client.lookupRaw(publicIps.slice(i, i + 100), { format: opts.format }));
+      for (let i = 0; i < publicIps.length; i += 1000) {
+        chunks.push(await client.lookupRaw(publicIps.slice(i, i + 1000), { format: opts.format }));
       }
       process.stdout.write(`${chunks.join('\n')}\n`);
       return;

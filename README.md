@@ -102,7 +102,7 @@ ip.location.city;    // 'London'
 
 const asn = await lookup('AS15169');
 
-// Up to 100 addresses per request (needs a key):
+// Up to 1,000 addresses per request (needs a key):
 const many = await createClient().lookupMany(['1.1.1.1', '8.8.8.8', '2606:4700::1111']);
 ```
 
