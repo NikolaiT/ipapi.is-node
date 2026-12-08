@@ -1,6 +1,6 @@
 {
   "name": "ipapi.is",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "IP address lookups and an Express middleware that flags or blocks VPN, proxy, Tor and datacenter traffic, from ipapi.is",
   "main": "index.js",
   "types": "index.d.ts",
